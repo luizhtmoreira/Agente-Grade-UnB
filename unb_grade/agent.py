@@ -1,5 +1,5 @@
 # agent.py — integração com a API do Gemini
-# Responsabilidade: receber os dados das turmas e retornar grades otimizadas
+# Responsabilidade: receber os dados das turmas e retornar a seleção de turmas
 
 import os
 import json
@@ -10,10 +10,10 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# System prompt atualizado: suporte a múltiplas opções de grades dinâmicas e genéricas
+# System prompt atualizado: A IA agora atua apenas como tomadora de decisão (retorna IDs/turmas)
 SYSTEM_PROMPT = """
 Você é um assistente especialista em montagem de grades horárias da Universidade de Brasília (UnB).
-Seu objetivo é analisar as disciplinas e turmas fornecidas e sugerir opções de grades horárias sem conflitos.
+Seu papel é analisar as disciplinas disponíveis e escolher a melhor combinação de turmas sem conflito.
 
 IMPORTANTE: Você DEVE retornar APENAS um objeto JSON válido, sem nenhum texto antes ou depois.
 
@@ -22,45 +22,28 @@ O JSON deve seguir exatamente este formato:
   "opcoes": [
     {
       "id_opcao": 1,
-      "descricao": "Breve resumo desta opção (ex: Grade focada nas manhãs de terça/quinta, com folga na sexta)",
-      "grade": [
-        {
-          "codigo": "FGA0142",
-          "nome": "NOME DA DISCIPLINA",
-          "turma": "01",
-          "professor": "NOME DO PROFESSOR",
-          "horarios": [
-            {"dia": "Seg", "inicio": "08:00", "fim": "09:50"},
-            {"dia": "Qua", "inicio": "08:00", "fim": "09:50"}
-          ]
-        }
+      "descricao": "Breve resumo da estratégia desta opção",
+      "escolhas": [
+        {"codigo": "FGA0142", "turma": "02"},
+        {"codigo": "FGA0313", "turma": "01"}
       ]
     }
-  ],
-  "conflitos_gerais": ["Explicação de quais disciplinas colidem de forma que impossibilitam estarem na mesma grade"]
+  ]
 }
 
-Regras Lógicas e Genéricas:
-1. NUNCA coloque disciplinas com horários sobrepostos na mesma opção de grade.
-2. Cada opção de grade deve conter no máximo UMA turma para cada disciplina selecionada. NUNCA repita a mesma disciplina (com turmas iguais ou diferentes) na mesma opção de grade.
-3. Tente maximizar o número de disciplinas incluídas em cada opção de grade.
-4. Se houver diferentes formas de combinar as disciplinas (por exemplo, escolher entre duas disciplinas que conflitam entre si), crie opções de grades separadas (até 3 opções) mostrando essas alternativas.
-5. Os dias devem ser abreviados exatamente como: Seg, Ter, Qua, Qui, Sex, Sáb.
-6. Os horários devem estar no formato HH:MM.
-7. Respeite estritamente as preferências de turno e dias informados pelo usuário.
+Regras:
+1. Cada opção de grade deve conter no máximo UMA turma para cada disciplina. Nunca repita a mesma disciplina.
+2. Evite ao máximo conflitos de horário. Se duas turmas possuem horários incompatíveis, escolha apenas uma delas.
+3. Respeite as preferências de turno e dias informados pelo usuário.
+4. Tente preencher a grade com o maior número de matérias possível respeitando as restrições.
+5. Se houver caminhos alternativos viáveis, retorne até 3 opções de grades diferentes.
 """
 
 
 def sugerir_grade(disciplinas: list[dict], restricao: str = "") -> dict:
     """
-    Envia os dados das disciplinas para o Gemini e retorna as opções de grade
+    Envia os dados das disciplinas para o Gemini e retorna a seleção de turmas
     como um dicionário Python (convertido do JSON retornado pelo modelo).
-
-    Parâmetros:
-        disciplinas — lista de dicts retornada pelo fetcher
-        restricao   — preferência do usuário em linguagem natural
-
-    Retorno: dicionário contendo as opções de grade geradas.
     """
     api_key = os.getenv("GEMINI_API_KEY")
 
@@ -81,7 +64,7 @@ def sugerir_grade(disciplinas: list[dict], restricao: str = "") -> dict:
 
     Restrição do usuário: {restricao if restricao else "Nenhuma restrição específica."}
 
-    Retorne as opções de grade possíveis no formato JSON especificado.
+    Retorne a seleção de turmas ideal no formato JSON especificado.
     """
 
     resposta = client.models.generate_content(
@@ -89,7 +72,7 @@ def sugerir_grade(disciplinas: list[dict], restricao: str = "") -> dict:
         contents=mensagem,
         config=types.GenerateContentConfig(
             system_instruction=SYSTEM_PROMPT,
-            response_mime_type="application/json",  # força o modelo a retornar JSON válido
+            response_mime_type="application/json",
         ),
     )
 

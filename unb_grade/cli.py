@@ -2,6 +2,7 @@
 # Responsabilidade: receber comandos do terminal e acionar os módulos certos
 
 import json
+import re
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -20,58 +21,129 @@ console = Console()
 ARQUIVO_DADOS = "grade_raw.json"
 
 DIAS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"]
-CORES = ["cyan", "green", "yellow", "magenta", "blue", "red", "bright_cyan"]
+CORES = ["cyan", "green", "yellow", "magenta", "blue", "bright_cyan", "white"]
 
 
-def renderizar_grade(dados: dict) -> None:
+def parse_dia_horario(texto_dia: str) -> dict | None:
     """
-    Recebe o dicionário retornado pelo agente e imprime
-    todas as opções de grades visuais no terminal usando Rich.
+    Recebe uma string como 'Segunda-feira 10:00 às 11:50'
+    e retorna {'dia': 'Seg', 'inicio': '10:00', 'fim': '11:50'}
     """
-    opcoes = dados.get("opcoes", [])
+    texto = texto_dia.strip().lower()
+    
+    mapeamento_dias = {
+        "segunda": "Seg",
+        "terça": "Ter",
+        "quarta": "Qua",
+        "quinta": "Qui",
+        "sexta": "Sex",
+        "sábado": "Sáb",
+        "domingo": "Dom"
+    }
+    
+    dia = None
+    for chave, valor in mapeamento_dias.items():
+        if chave in texto:
+            dia = valor
+            break
+            
+    if not dia:
+        return None
+        
+    # Busca por horários no formato HH:MM
+    horas = re.findall(r"\d{2}:\d{2}", texto_dia)
+    if len(horas) == 2:
+        return {
+            "dia": dia,
+            "inicio": horas[0],
+            "fim": horas[1]
+        }
+    return None
+
+
+def buscar_dados_locais(codigo: str, turma_str: str, dados_locais: list) -> dict | None:
+    """
+    Busca a turma específica de uma disciplina dentro do JSON local
+    e retorna todas as informações reais dela (professores, horários, etc).
+    """
+    for disc in dados_locais:
+        if disc.get("code") == codigo:
+            for c in disc.get("classes", []):
+                # Compara como strings removendo zeros à esquerda (ex: "01" == "1")
+                if c.get("_class", "").strip().lstrip("0") == turma_str.strip().lstrip("0"):
+                    return {
+                        "codigo": codigo,
+                        "nome": disc.get("name"),
+                        "turma": c.get("_class"),
+                        "professor": ", ".join(c.get("teachers", [])),
+                        "horarios_brutos": c.get("days", [])
+                    }
+    return None
+
+
+def renderizar_grade(dados_agente: dict, dados_locais: list) -> None:
+    """
+    Monta a grade horária de forma determinística puxando os dados reais
+    dos arquivos locais, validando contra as escolhas da IA.
+    """
+    opcoes = dados_agente.get("opcoes", [])
 
     if not opcoes:
-        console.print("[red]Nenhuma combinação de grade foi gerada.[/red]")
+        console.print("[red]Nenhuma combinação de grade foi sugerida pelo agente.[/red]")
         return
 
     console.print(f"\n[bold green]✓ Encontradas {len(opcoes)} opção(ões) de grade:[/bold green]")
 
-    # Renderiza cada opção de grade separadamente
     for opcao in opcoes:
         id_opcao = opcao.get("id_opcao", "?")
         desc = opcao.get("descricao", "")
-        grade = opcao.get("grade", [])
+        escolhas = opcao.get("escolhas", [])
 
         console.print("\n" + "=" * 60)
         console.print(f"[bold yellow]Opção #{id_opcao}[/bold yellow] - {desc}")
         console.print("=" * 60)
 
-        if not grade:
-            console.print("[dim]Grade vazia para esta opção.[/dim]")
+        # Reconstrói os dados reais a partir das escolhas do Gemini
+        grade_reconstruida = []
+        for e in escolhas:
+            codigo = e.get("codigo")
+            turma = e.get("turma")
+            info_real = buscar_dados_locais(codigo, turma, dados_locais)
+            if info_real:
+                grade_reconstruida.append(info_real)
+            else:
+                console.print(f"[yellow]⚠️ Escolha da IA desconsiderada por dados inconsistentes: {codigo} (Turma {turma})[/yellow]")
+
+        if not grade_reconstruida:
+            console.print("[dim]Grade vazia ou inválida.[/dim]")
             continue
 
-        # Mapeia cada código de disciplina a uma cor
+        # Cores estáticas das matérias
         cor_por_codigo = {
             disc["codigo"]: CORES[i % len(CORES)]
-            for i, disc in enumerate(grade)
+            for i, disc in enumerate(grade_reconstruida)
         }
 
-        # Coleta todos os slots de horário únicos
+        # Coleta slots de horários e mapeia celulas
         slots = set()
-        for disc in grade:
-            for h in disc.get("horarios", []):
-                slots.add((h["inicio"], h["fim"]))
+        celulas = {}  # (dia, slot) -> lista de codigos (para detectar colisão)
+        
+        for disc in grade_reconstruida:
+            for hb in disc["horarios_brutos"]:
+                horario_parsed = parse_dia_horario(hb)
+                if horario_parsed:
+                    dia = horario_parsed["dia"]
+                    slot = (horario_parsed["inicio"], horario_parsed["fim"])
+                    
+                    slots.add(slot)
+                    
+                    if (dia, slot) not in celulas:
+                        celulas[(dia, slot)] = []
+                    celulas[(dia, slot)].append(disc["codigo"])
+
         slots_ordenados = sorted(slots)
 
-        # Monta o dicionário de células: (dia, slot) -> codigo
-        celulas = {}
-        for disc in grade:
-            for h in disc.get("horarios", []):
-                dia = h["dia"]
-                slot = (h["inicio"], h["fim"])
-                celulas[(dia, slot)] = disc["codigo"]
-
-        # Cria a tabela
+        # Cria a tabela Rich
         tabela = Table(
             box=box.ROUNDED,
             show_lines=True,
@@ -82,41 +154,42 @@ def renderizar_grade(dados: dict) -> None:
         for dia in DIAS:
             tabela.add_column(dia, justify="center", min_width=10)
 
+        tem_conflito_na_grade = False
+
         for slot in slots_ordenados:
             inicio, fim = slot
             linha = [f"{inicio} - {fim}"]
 
             for dia in DIAS:
-                codigo = celulas.get((dia, slot), "")
-                if codigo:
+                codigos = celulas.get((dia, slot), [])
+                if not codigos:
+                    linha.append("")
+                elif len(codigos) == 1:
+                    codigo = codigos[0]
                     cor = cor_por_codigo.get(codigo, "white")
                     linha.append(f"[bold {cor}]{codigo}[/bold {cor}]")
                 else:
-                    linha.append("")
+                    # Conflito detectado no slot!
+                    tem_conflito_na_grade = True
+                    conflitos_str = "/".join(codigos)
+                    linha.append(f"[bold red blink]{conflitos_str}[/bold red blink]")
 
             tabela.add_row(*linha)
 
         console.print(tabela)
 
+        # Alerta se houver conflito visual na tabela
+        if tem_conflito_na_grade:
+            console.print("[bold red]⚠ ERRO DE CONFLITO: Esta grade contém choque de horários![/bold red]")
+
         # Legenda das disciplinas desta opção
-        console.print("\n[bold]Legenda:[/bold]")
-        for disc in grade:
+        console.print("\n[bold]Legenda (Dados reais da API):[/bold]")
+        for disc in grade_reconstruida:
             cor = cor_por_codigo.get(disc["codigo"], "white")
             console.print(
                 f"  [bold {cor}]{disc['codigo']}[/bold {cor}] — "
                 f"{disc['nome']} | Turma {disc['turma']} | {disc['professor']}"
             )
-
-    # Exibe conflitos gerais entre as disciplinas enviadas
-    conflitos = dados.get("conflitos_gerais", [])
-    if conflitos:
-        console.print("\n" + "-" * 60)
-        console.print("[bold red]Análise de Conflitos Físicos (Matérias que se chocam):[/bold red]")
-        for c in conflitos:
-            console.print(f"  • {c}")
-        console.print("-" * 60)
-
-    console.print()
 
 
 @app.command()
@@ -185,9 +258,10 @@ def solve(
     console.print(f"\n[bold cyan]🤖 Agente analisando combinações de turmas...[/bold cyan]")
 
     restricao = prompt if prompt else "Sem restrições específicas."
-    dados = sugerir_grade(disciplinas=disciplinas, restricao=restricao)
+    dados_agente = sugerir_grade(disciplinas=disciplinas, restricao=restricao)
 
-    renderizar_grade(dados)
+    # Passamos as escolhas do Gemini e o JSON bruto para renderizar determinísticamente
+    renderizar_grade(dados_agente, disciplinas)
 
 
 if __name__ == "__main__":
