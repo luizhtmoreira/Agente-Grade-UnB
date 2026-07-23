@@ -5,7 +5,6 @@ import json
 import typer
 from rich.console import Console
 from rich.table import Table
-from rich.text import Text
 from rich import box
 
 from unb_grade.fetcher import buscar_multiplas_disciplinas
@@ -20,95 +19,102 @@ console = Console()
 
 ARQUIVO_DADOS = "grade_raw.json"
 
-# Ordem fixa dos dias da semana na grade visual
 DIAS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"]
-
-# Cores para distinguir as disciplinas visualmente
 CORES = ["cyan", "green", "yellow", "magenta", "blue", "red", "bright_cyan"]
 
 
 def renderizar_grade(dados: dict) -> None:
     """
     Recebe o dicionário retornado pelo agente e imprime
-    uma grade visual no terminal usando Rich.
+    todas as opções de grades visuais no terminal usando Rich.
     """
-    grade = dados.get("grade", [])
+    opcoes = dados.get("opcoes", [])
 
-    if not grade:
-        console.print("[red]Nenhuma grade foi gerada.[/red]")
+    if not opcoes:
+        console.print("[red]Nenhuma combinação de grade foi gerada.[/red]")
         return
 
-    # Mapeia cada código de disciplina a uma cor
-    cor_por_codigo = {
-        disc["codigo"]: CORES[i % len(CORES)]
-        for i, disc in enumerate(grade)
-    }
+    console.print(f"\n[bold green]✓ Encontradas {len(opcoes)} opção(ões) de grade:[/bold green]")
 
-    # Coleta todos os slots de horário únicos e ordena
-    slots = set()
-    for disc in grade:
-        for h in disc.get("horarios", []):
-            slots.add((h["inicio"], h["fim"]))
-    slots_ordenados = sorted(slots)
+    # Renderiza cada opção de grade separadamente
+    for opcao in opcoes:
+        id_opcao = opcao.get("id_opcao", "?")
+        desc = opcao.get("descricao", "")
+        grade = opcao.get("grade", [])
 
-    # Monta o dicionário de células: (dia, slot) -> codigo
-    celulas = {}
-    for disc in grade:
-        for h in disc.get("horarios", []):
-            dia = h["dia"]
-            slot = (h["inicio"], h["fim"])
-            celulas[(dia, slot)] = disc["codigo"]
+        console.print("\n" + "=" * 60)
+        console.print(f"[bold yellow]Opção #{id_opcao}[/bold yellow] - {desc}")
+        console.print("=" * 60)
 
-    # Cria a tabela com Rich
-    tabela = Table(
-        title="Grade Horária Sugerida",
-        box=box.ROUNDED,
-        show_lines=True,
-        title_style="bold white",
-    )
+        if not grade:
+            console.print("[dim]Grade vazia para esta opção.[/dim]")
+            continue
 
-    # Coluna de horários + uma coluna por dia
-    tabela.add_column("Horário", style="dim", min_width=13)
-    for dia in DIAS:
-        tabela.add_column(dia, justify="center", min_width=10)
+        # Mapeia cada código de disciplina a uma cor
+        cor_por_codigo = {
+            disc["codigo"]: CORES[i % len(CORES)]
+            for i, disc in enumerate(grade)
+        }
 
-    # Preenche as linhas
-    for slot in slots_ordenados:
-        inicio, fim = slot
-        linha = [f"{inicio} - {fim}"]
+        # Coleta todos os slots de horário únicos
+        slots = set()
+        for disc in grade:
+            for h in disc.get("horarios", []):
+                slots.add((h["inicio"], h["fim"]))
+        slots_ordenados = sorted(slots)
 
-        for dia in DIAS:
-            codigo = celulas.get((dia, slot), "")
-            if codigo:
-                cor = cor_por_codigo.get(codigo, "white")
-                linha.append(f"[bold {cor}]{codigo}[/bold {cor}]")
-            else:
-                linha.append("")
+        # Monta o dicionário de células: (dia, slot) -> codigo
+        celulas = {}
+        for disc in grade:
+            for h in disc.get("horarios", []):
+                dia = h["dia"]
+                slot = (h["inicio"], h["fim"])
+                celulas[(dia, slot)] = disc["codigo"]
 
-        tabela.add_row(*linha)
-
-    console.print()
-    console.print(tabela)
-
-    # Legenda das disciplinas
-    console.print("\n[bold]Legenda:[/bold]")
-    for disc in grade:
-        cor = cor_por_codigo.get(disc["codigo"], "white")
-        console.print(
-            f"  [bold {cor}]{disc['codigo']}[/bold {cor}] — "
-            f"{disc['nome']} | Turma {disc['turma']} | {disc['professor']}"
+        # Cria a tabela
+        tabela = Table(
+            box=box.ROUNDED,
+            show_lines=True,
+            title_style="bold white",
         )
 
-    # Exibe conflitos e observações se houver
-    conflitos = dados.get("conflitos", [])
+        tabela.add_column("Horário", style="dim", min_width=13)
+        for dia in DIAS:
+            tabela.add_column(dia, justify="center", min_width=10)
+
+        for slot in slots_ordenados:
+            inicio, fim = slot
+            linha = [f"{inicio} - {fim}"]
+
+            for dia in DIAS:
+                codigo = celulas.get((dia, slot), "")
+                if codigo:
+                    cor = cor_por_codigo.get(codigo, "white")
+                    linha.append(f"[bold {cor}]{codigo}[/bold {cor}]")
+                else:
+                    linha.append("")
+
+            tabela.add_row(*linha)
+
+        console.print(tabela)
+
+        # Legenda das disciplinas desta opção
+        console.print("\n[bold]Legenda:[/bold]")
+        for disc in grade:
+            cor = cor_por_codigo.get(disc["codigo"], "white")
+            console.print(
+                f"  [bold {cor}]{disc['codigo']}[/bold {cor}] — "
+                f"{disc['nome']} | Turma {disc['turma']} | {disc['professor']}"
+            )
+
+    # Exibe conflitos gerais entre as disciplinas enviadas
+    conflitos = dados.get("conflitos_gerais", [])
     if conflitos:
-        console.print("\n[bold yellow]⚠ Conflitos detectados:[/bold yellow]")
+        console.print("\n" + "-" * 60)
+        console.print("[bold red]Análise de Conflitos Físicos (Matérias que se chocam):[/bold red]")
         for c in conflitos:
             console.print(f"  • {c}")
-
-    obs = dados.get("observacoes", "")
-    if obs:
-        console.print(f"\n[dim]ℹ {obs}[/dim]")
+        console.print("-" * 60)
 
     console.print()
 
