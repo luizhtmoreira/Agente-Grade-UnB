@@ -1,0 +1,19 @@
+# Segredos — nunca devem ir pro GitHub
+.env
+
+# Dados gerados automaticamente pelo comando fetch
+grade_raw.json
+
+# Script temporário de exploração
+teste_api.py
+
+
+# Ambiente virtual — cada dev cria o seu localmente
+venv/
+
+# Arquivos temporários gerados automaticamente pelo Python
+__pycache__/
+*.pyc
+
+# Arquivo criado automaticamente pelo macOS em toda pasta
+.DS_Store
