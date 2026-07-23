@@ -5,28 +5,118 @@ import json
 import typer
 from rich.console import Console
 from rich.table import Table
-from rich import print as rprint
+from rich.text import Text
+from rich import box
 
 from unb_grade.fetcher import buscar_multiplas_disciplinas
 from unb_grade.agent import sugerir_grade
 
-# O app é o objeto central do Typer — todos os comandos se registram nele
 app = typer.Typer(
     name="unb-grade",
     help="Ferramenta de montagem de grade horária da UnB com IA.",
 )
 
-# Console do Rich — usado para saídas coloridas e formatadas
 console = Console()
 
-# Arquivo onde os dados brutos da busca são salvos entre os comandos
 ARQUIVO_DADOS = "grade_raw.json"
+
+# Ordem fixa dos dias da semana na grade visual
+DIAS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"]
+
+# Cores para distinguir as disciplinas visualmente
+CORES = ["cyan", "green", "yellow", "magenta", "blue", "red", "bright_cyan"]
+
+
+def renderizar_grade(dados: dict) -> None:
+    """
+    Recebe o dicionário retornado pelo agente e imprime
+    uma grade visual no terminal usando Rich.
+    """
+    grade = dados.get("grade", [])
+
+    if not grade:
+        console.print("[red]Nenhuma grade foi gerada.[/red]")
+        return
+
+    # Mapeia cada código de disciplina a uma cor
+    cor_por_codigo = {
+        disc["codigo"]: CORES[i % len(CORES)]
+        for i, disc in enumerate(grade)
+    }
+
+    # Coleta todos os slots de horário únicos e ordena
+    slots = set()
+    for disc in grade:
+        for h in disc.get("horarios", []):
+            slots.add((h["inicio"], h["fim"]))
+    slots_ordenados = sorted(slots)
+
+    # Monta o dicionário de células: (dia, slot) -> codigo
+    celulas = {}
+    for disc in grade:
+        for h in disc.get("horarios", []):
+            dia = h["dia"]
+            slot = (h["inicio"], h["fim"])
+            celulas[(dia, slot)] = disc["codigo"]
+
+    # Cria a tabela com Rich
+    tabela = Table(
+        title="Grade Horária Sugerida",
+        box=box.ROUNDED,
+        show_lines=True,
+        title_style="bold white",
+    )
+
+    # Coluna de horários + uma coluna por dia
+    tabela.add_column("Horário", style="dim", min_width=13)
+    for dia in DIAS:
+        tabela.add_column(dia, justify="center", min_width=10)
+
+    # Preenche as linhas
+    for slot in slots_ordenados:
+        inicio, fim = slot
+        linha = [f"{inicio} - {fim}"]
+
+        for dia in DIAS:
+            codigo = celulas.get((dia, slot), "")
+            if codigo:
+                cor = cor_por_codigo.get(codigo, "white")
+                linha.append(f"[bold {cor}]{codigo}[/bold {cor}]")
+            else:
+                linha.append("")
+
+        tabela.add_row(*linha)
+
+    console.print()
+    console.print(tabela)
+
+    # Legenda das disciplinas
+    console.print("\n[bold]Legenda:[/bold]")
+    for disc in grade:
+        cor = cor_por_codigo.get(disc["codigo"], "white")
+        console.print(
+            f"  [bold {cor}]{disc['codigo']}[/bold {cor}] — "
+            f"{disc['nome']} | Turma {disc['turma']} | {disc['professor']}"
+        )
+
+    # Exibe conflitos e observações se houver
+    conflitos = dados.get("conflitos", [])
+    if conflitos:
+        console.print("\n[bold yellow]⚠ Conflitos detectados:[/bold yellow]")
+        for c in conflitos:
+            console.print(f"  • {c}")
+
+    obs = dados.get("observacoes", "")
+    if obs:
+        console.print(f"\n[dim]ℹ {obs}[/dim]")
+
+    console.print()
 
 
 @app.command()
 def fetch(
     codes: str = typer.Option(
-        ...,  # "..." significa obrigatório no Typer
+        ...,
         "--codes",
         help="Códigos das disciplinas separados por vírgula. Ex: FGA0138,FGA0003",
     ),
@@ -34,7 +124,6 @@ def fetch(
     """
     Busca disciplinas na API do Sua Grade UnB e salva os dados localmente.
     """
-    # Quebra a string "FGA0138,FGA0003" em uma lista ["FGA0138", "FGA0003"]
     lista_codigos = [c.strip() for c in codes.split(",")]
 
     console.print(f"\n[bold cyan]Conectando à API Sua Grade UnB...[/bold cyan]")
@@ -47,7 +136,6 @@ def fetch(
         resultados = buscar_multiplas_disciplinas([codigo])
 
         if resultados and resultados[0]:
-            # Cada busca retorna uma lista; pegamos o primeiro resultado exato
             disciplina = resultados[0][0] if isinstance(resultados[0], list) else resultados[0]
             total_turmas = len(disciplina.get("classes", []))
             nome = disciplina.get("name", codigo)
@@ -60,7 +148,6 @@ def fetch(
         console.print("\n[red]Nenhuma disciplina encontrada. Verifique os códigos e tente novamente.[/red]")
         raise typer.Exit(code=1)
 
-    # Salva os dados em JSON para o comando `solve` usar depois
     with open(ARQUIVO_DADOS, "w", encoding="utf-8") as f:
         json.dump(disciplinas_encontradas, f, ensure_ascii=False, indent=2)
 
@@ -79,7 +166,6 @@ def solve(
     """
     Lê os dados salvos pelo comando fetch e usa IA para sugerir a melhor grade.
     """
-    # Verifica se o arquivo de dados existe antes de continuar
     try:
         with open(ARQUIVO_DADOS, "r", encoding="utf-8") as f:
             disciplinas = json.load(f)
@@ -90,15 +176,13 @@ def solve(
         )
         raise typer.Exit(code=1)
 
-    console.print(f"\n[bold cyan]🤖 Agente analisando combinações de turmas...[/bold cyan]\n")
+    console.print(f"\n[bold cyan]🤖 Agente analisando combinações de turmas...[/bold cyan]")
 
     restricao = prompt if prompt else "Sem restrições específicas."
-    sugestao = sugerir_grade(disciplinas=disciplinas, restricao=restricao)
+    dados = sugerir_grade(disciplinas=disciplinas, restricao=restricao)
 
-    console.print("[bold green]✓ Grade gerada:[/bold green]\n")
-    console.print(sugestao)
+    renderizar_grade(dados)
 
 
-# Ponto de entrada: quando o arquivo é executado diretamente
 if __name__ == "__main__":
     app()

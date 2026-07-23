@@ -8,32 +8,52 @@ from google import genai
 from google.genai import types
 from dotenv import load_dotenv
 
-# Carrega as variáveis do arquivo .env para o ambiente do processo
 load_dotenv()
 
-# System prompt: define o comportamento do agente
+# System prompt atualizado: instrui o Gemini a retornar JSON estruturado
 SYSTEM_PROMPT = """
 Você é um assistente especialista em montagem de grades horárias da Universidade de Brasília (UnB).
-Seu objetivo é analisar as turmas disponíveis e sugerir combinações de grade sem conflitos de horário.
+Seu objetivo é analisar as turmas disponíveis e retornar a melhor combinação sem conflitos de horário.
+
+IMPORTANTE: Você DEVE retornar APENAS um objeto JSON válido, sem nenhum texto antes ou depois.
+
+O JSON deve seguir exatamente este formato:
+{
+  "grade": [
+    {
+      "codigo": "FGA0142",
+      "nome": "NOME DA DISCIPLINA",
+      "turma": "01",
+      "professor": "NOME DO PROFESSOR",
+      "horarios": [
+        {"dia": "Seg", "inicio": "08:00", "fim": "09:50"},
+        {"dia": "Qua", "inicio": "08:00", "fim": "09:50"}
+      ]
+    }
+  ],
+  "conflitos": ["descrição de conflito caso exista"],
+  "observacoes": "observações gerais sobre a grade sugerida"
+}
 
 Regras:
-- Nunca sugira combinações com horários sobrepostos.
-- Apresente as opções de forma clara, com disciplina, turma, professor e dias/horários.
-- Respeite as restrições informadas pelo usuário (ex: "apenas manhã", "sem sextas").
-- Seja objetivo e direto nas sugestões.
+- Nunca inclua turmas com horários sobrepostos na mesma grade.
+- Os dias devem ser abreviados: Seg, Ter, Qua, Qui, Sex, Sáb.
+- Os horários devem estar no formato HH:MM.
+- Respeite as restrições do usuário (turno, dias preferidos, etc).
+- Prefira a combinação com mais disciplinas sem conflito.
 """
 
 
-def sugerir_grade(disciplinas: list[dict], restricao: str = "") -> str:
+def sugerir_grade(disciplinas: list[dict], restricao: str = "") -> dict:
     """
-    Envia os dados das disciplinas para o Gemini e retorna sugestões de grade.
+    Envia os dados das disciplinas para o Gemini e retorna a grade sugerida
+    como um dicionário Python (convertido do JSON retornado pelo modelo).
 
     Parâmetros:
         disciplinas — lista de dicts retornada pelo fetcher
         restricao   — preferência do usuário em linguagem natural
-                      ex: "prefiro horários matutinos e sem aulas na sexta"
 
-    Retorno: texto com as sugestões de grade geradas pelo Gemini.
+    Retorno: dicionário com a grade sugerida, conflitos e observações.
     """
     api_key = os.getenv("GEMINI_API_KEY")
 
@@ -43,22 +63,18 @@ def sugerir_grade(disciplinas: list[dict], restricao: str = "") -> str:
             "Verifique se o arquivo .env está preenchido corretamente."
         )
 
-    # Na nova biblioteca, criamos um client centralizado com a chave
     client = genai.Client(api_key=api_key)
 
-    # Converte os dados das disciplinas para JSON formatado
-    # para que o Gemini consiga ler e entender a estrutura
     dados_json = json.dumps(disciplinas, indent=2, ensure_ascii=False)
 
-    # Monta a mensagem que será enviada ao Gemini
     mensagem = f"""
-    Aqui estão os dados das disciplinas disponíveis no formato JSON:
+    Aqui estão os dados das disciplinas disponíveis:
 
     {dados_json}
 
     Restrição do usuário: {restricao if restricao else "Nenhuma restrição específica."}
 
-    Por favor, sugira as melhores combinações de grade sem conflitos de horário.
+    Retorne a melhor grade possível no formato JSON especificado.
     """
 
     resposta = client.models.generate_content(
@@ -66,7 +82,9 @@ def sugerir_grade(disciplinas: list[dict], restricao: str = "") -> str:
         contents=mensagem,
         config=types.GenerateContentConfig(
             system_instruction=SYSTEM_PROMPT,
+            response_mime_type="application/json",  # força o modelo a retornar JSON válido
         ),
     )
 
-    return resposta.text
+    # Converte o texto JSON retornado pelo modelo em dicionário Python
+    return json.loads(resposta.text)
